@@ -1,0 +1,339 @@
+import * as THREE from 'three';
+import { io } from 'socket.io-client';
+import { C, aim } from '../shared/config.js';
+import { makeViewAWP, makeViewKnife, makePlayer } from './models.js';
+import { buildWorld, buildHvh } from './world.js';
+import { HVH, bounds, trace, slab } from '../shared/maps.js';
+import { hvh, initMenu } from './menu.js';
+import { ctx, master, music } from './audio.js';
+import { initCheats } from './cheats.js';
+
+const $ = id => document.getElementById(id);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(75, 1, 0.05, 1500);
+camera.rotation.order = 'YXZ'; scene.add(camera);
+const resize = () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); };
+addEventListener('resize', resize); resize();
+
+const world = buildWorld(THREE, renderer, scene);
+const awp = makeViewAWP(), knife = makeViewKnife(); camera.add(awp.root, knife.root);
+const flash = new THREE.PointLight(0xffb040, 0, 12); flash.position.set(0.2, -0.1, -1.6); camera.add(flash);
+let vx = 0, vz = 0, acc = 0, swayX = 0, swayY = 0, dip = 0, prevWeapon = 1;
+const socket = io({ autoConnect: false }), keys = {}, others = new Map(), snaps = [];
+const me = { x: 0, y: 0, z: 0, vy: 0, yaw: 0, pitch: 0, hp: 100, mag: 5, res: 30, dead: false };
+let mode = '', walls = [], team = null, target = null, fakeAim = { yaw: 0, pitch: 0 }, name = '', weapon = 1, scoped = false, next = 0, reloadEnd = 0, swing = -1e9, shotAt = -1e9, drawAt = 0, offset = null, shownT = 0, lastSend = 0, walk = 0, audio;
+const locked = () => document.pointerLockElement === renderer.domElement;
+
+function sound(freq, dur, vol) {
+  if (!audio) return;
+  const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime;
+  o.type = 'sawtooth'; o.frequency.setValueAtTime(freq, t); o.frequency.exponentialRampToValueAtTime(30, t + dur);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  o.connect(g).connect(master); o.start(t); o.stop(t + dur);
+}
+
+const lock = () => renderer.domElement.requestPointerLock()?.catch?.(() => {});
+initMenu((user, m) => {
+  audio = ctx; ctx.resume(); music(false);
+  name = user; mode = m;
+  if (m === 'hvh') { walls = HVH; buildHvh(THREE, scene); }
+  socket.connect(); lock();
+}, lock);
+const cheats = initCheats(THREE, scene, camera, others, () => mode === 'hvh', lock, renderer.domElement);
+const reverse = () => mode === 'hvh' && hvh.aa === 'reverse';
+const realAim = () => reverse() ? fakeAim : me;
+document.addEventListener('pointerlockchange', () => {
+  $('menu').hidden = locked();
+  if (!locked()) { scoped = false; for (const k in keys) keys[k] = false; }
+});
+addEventListener('contextmenu', e => e.preventDefault());
+addEventListener('mousemove', e => {
+  if (!locked()) return;
+  const s = 0.0022 * camera.fov / 75;
+  swayX = Math.max(-0.04, Math.min(0.04, swayX - e.movementX * 0.00012));
+  swayY = Math.max(-0.03, Math.min(0.03, swayY + e.movementY * 0.00012));
+  fakeAim.yaw -= e.movementX * s;
+  me.yaw -= e.movementX * s;
+  me.pitch = Math.max(-1.55, Math.min(1.55, me.pitch - e.movementY * s));
+});
+addEventListener('mousedown', e => {
+  if (!locked() || me.dead) return;
+  if (e.button === 2 && weapon === 1 && !reloadEnd) scoped = !scoped;
+  if (e.button === 0) attack();
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+addEventListener('keydown', e => {
+  if (!locked()) return;
+  keys[e.code] = true;
+  if (e.code === 'Digit1') equip(1);
+  if (e.code === 'Digit3') equip(3);
+  if (e.code === 'KeyR') reload();
+  if (e.code === 'KeyV' && mode === 'hvh') hvh.third = !hvh.third;
+  if (e.code === 'Space') e.preventDefault();
+});
+
+function equip(w) {
+  if (w === weapon || me.dead) return;
+  prevWeapon = weapon; weapon = w; scoped = false; reloadEnd = 0; drawAt = performance.now();
+  next = Math.max(next, drawAt + C.DRAW);
+  socket.emit('weapon', w);
+}
+function reload() {
+  if (me.dead || weapon !== 1 || reloadEnd || me.mag >= C.AWP.mag || me.res < 1) return;
+  reloadEnd = performance.now() + C.AWP.reload; scoped = false;
+  socket.emit('reload');
+}
+function visual() {
+  const a = mode === 'hvh' ? hvh.aa : 'off';
+  if (a === 'jitter') return { yaw: me.yaw + Math.PI + (Math.random() < 0.5 ? -1 : 1) * hvh.jitter * Math.PI / 180, pitch: -1.2 };
+  if (a === 'spin') return { yaw: performance.now() / 1000 * hvh.spin % (Math.PI * 2), pitch: 0 };
+  if (a === 'fake') return { yaw: me.yaw + hvh.fakeYaw * Math.PI / 180, pitch: hvh.fakePitch * Math.PI / 180 };
+  if (a === 'reverse') return { yaw: me.yaw, pitch: 0 };
+  return { yaw: me.yaw, pitch: me.pitch };
+}
+const sendMove = () => socket.emit('move', { x: me.x, y: me.y, z: me.z, ...visual() });
+function attack() {
+  const now = performance.now();
+  if (now < next || reloadEnd) return;
+  if (weapon === 1 && me.mag < 1) return reload();
+  sendMove();
+  const a = (mode === 'hvh' && hvh.silent && target) || realAim();
+  socket.emit('fire', { yaw: a.yaw, pitch: a.pitch, t: shownT });
+  if (weapon === 1) { me.mag--; next = now + C.AWP.cycle; shotAt = now; sound(220, 0.5, 0.3); }
+  else { next = now + C.KNIFE.cycle; swing = now; sound(600, 0.15, 0.08); }
+}
+
+socket.on('connect', () => { if (name) socket.emit('join', mode); });
+socket.on('connect_error', () => location.reload());
+socket.on('disconnect', () => { snaps.length = 0; offset = null; $('msg').textContent = 'Connection lost. Reconnecting…'; });
+socket.on('spawn', s => {
+  vx = vz = acc = 0; prevWeapon = 1;
+  fakeAim = { yaw: s.yaw + Math.PI, pitch: 0 };
+  Object.assign(me, { x: s.x, y: 0, z: s.z, vy: 0, yaw: s.yaw, pitch: 0, dead: false });
+  weapon = 1; scoped = false; reloadEnd = 0; next = 0; $('msg').textContent = '';
+});
+socket.on('correct', p => { Object.assign(me, p); vx = vz = me.vy = 0; });
+socket.on('me', s => { if (s.mag > me.mag) reloadEnd = 0; Object.assign(me, s); });
+socket.on('died', d => { me.dead = true; scoped = false; $('msg').textContent = `Eliminated by ${d.by}`; });
+socket.on('hit', h => {
+  $('mark').textContent = h.wall ? `✕ wallbang ${h.dmg}` : '✕'; $('mark').style.color = h.kill ? '#f43' : h.head ? '#fc3' : '#fff';
+  sound(h.head ? 1400 : 900, 0.1, 0.15);
+  if (mode === 'hvh') cheats.log(`Hit ${h.head ? 'head' : 'body'} for ${h.dmg}${h.wall ? ' through wall' : ''}${h.kill ? ', killed' : ''}`);
+  setTimeout(() => { $('mark').textContent = ''; }, 180);
+});
+socket.on('kill', k => {
+  const p = document.createElement('p');
+  p.textContent = `${k.killer}  [${k.w === 1 ? 'AWP' : 'Bayonet'}${k.head ? ', headshot' : ''}${k.wall ? ', wallbang' : ''}]  ${k.victim}`;
+  $('feed').append(p); setTimeout(() => p.remove(), 5000);
+});
+socket.on('board', ({ list, score }) => {
+  team = list.find(p => p.id === socket.id)?.team ?? null;
+  const ids = new Set(list.map(p => p.id));
+  for (const [id, o] of others) if (!ids.has(id)) { scene.remove(o.root); others.delete(id); }
+  const table = document.createElement('table');
+  const row = cells => { const tr = table.insertRow(); for (const c of cells) tr.insertCell().textContent = c; };
+  row(['Player', 'Kills', 'Deaths']);
+  if (score) row([`Blue ${score[0]}`, `Red ${score[1]}`, team ? 'You: Red' : 'You: Blue']);
+  for (const p of list.sort((a, b) => b.k - a.k || a.d - b.d)) {
+    row([p.name, p.k, p.d]);
+    if (p.id !== socket.id && !others.has(p.id)) { const o = makePlayer(p.name, p.team === 0 ? 0x2878e0 : p.team === 1 ? 0xd93030 : undefined); o.team = p.team; o.name = p.name; o.root.visible = false; scene.add(o.root); others.set(p.id, o); }
+  }
+  $('board').replaceChildren(table);
+});
+socket.on('snap', s => {
+  const o = s.t - performance.now();
+  offset = offset === null || o > offset ? o : offset + (o - offset) * 0.02;
+  s.map = new Map(s.list.map(p => [p[0], p]));
+  snaps.push(s); if (snaps.length > 40) snaps.shift();
+});
+socket.on('shot', s => {
+  let from;
+  if (s.id === socket.id) from = camera.localToWorld(new THREE.Vector3(scoped ? 0 : 0.2, -0.15, -1.2));
+  else {
+    const o = others.get(s.id);
+    if (!o) return;
+    from = o.root.position.clone().setY(o.root.position.y + 1.4);
+    if (s.w === 1) sound(180, 0.4, Math.min(0.2, 4 / from.distanceTo(camera.position)));
+  }
+  if (s.w !== 1) return;
+  world.impact(s.end); s.marks.forEach(m => world.impact(m));
+  const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([from, new THREE.Vector3(...s.end)]), new THREE.LineBasicMaterial({ color: 0xffe28a }));
+  scene.add(line);
+  setTimeout(() => { scene.remove(line); line.geometry.dispose(); line.material.dispose(); }, 90);
+});
+
+function updateOthers(dt) {
+  if (!snaps.length) return;
+  shownT = performance.now() + offset - 100;
+  let i = snaps.length - 1;
+  while (i > 0 && snaps[i - 1].t >= shownT) i--;
+  const b = snaps[i], a = snaps[i - 1] || b;
+  const f = a === b ? 1 : Math.max(0, Math.min(1, (shownT - a.t) / (b.t - a.t)));
+  walk += dt * 10;
+  for (const [id, o] of others) {
+    const q = b.map.get(id), p = a.map.get(id) || q;
+    o.root.visible = !!q && !q[7];
+    o.hp = q?.[8];
+    if (!o.root.visible) continue;
+    const l = n => p[n] + (q[n] - p[n]) * f;
+    const air = q[2] > 0.05;
+    const moving = Math.hypot(q[1] - p[1], q[3] - p[3]) > 0.02;
+    o.root.position.set(l(1), l(2), l(3));
+    o.root.rotation.y = p[4] + Math.atan2(Math.sin(q[4] - p[4]), Math.cos(q[4] - p[4])) * f;
+    o.upper.rotation.x = l(5) * 0.8;
+    o.legs.forEach((leg, n) => { leg.rotation.x = air ? 0.5 - n * 0.3 : moving ? Math.sin(walk + n * Math.PI) * 0.6 : 0; });
+    o.gun.visible = q[6] === 1; o.knife.visible = q[6] === 3;
+  }
+}
+
+// Quake-style movement: friction only on the ground, and a held jump skips it, so speed carries over
+function accelerate(wx, wz, wish, accel, dt) {
+  const add = wish - (vx * wx + vz * wz);
+  if (add <= 0) return;
+  const a = Math.min(add, accel * dt);
+  vx += wx * a; vz += wz * a;
+}
+function move(dt) {
+  const f = !!keys.KeyW - !!keys.KeyS, r = !!keys.KeyD - !!keys.KeyA;
+  const [fx, , fz] = aim(me.yaw, 0), len = Math.hypot(f, r) || 1;
+  const wx = (fx * f - fz * r) / len, wz = (fz * f + fx * r) / len;
+  const top = scoped ? C.SCOPED : C.SPEED;
+  let ground = me.vy <= 0 && (me.y === 0 || !!hit(me.x, me.y - 0.02, me.z));
+  if (ground && keys.Space) { me.vy = C.JUMP; ground = false; }
+  if (ground) {
+    const sp = Math.hypot(vx, vz), k = sp ? Math.max(0, sp - Math.max(sp, 3) * 9 * dt) / sp : 0;
+    vx *= k; vz *= k;
+    if (f || r) accelerate(wx, wz, top, 140, dt);
+  } else if (mode === 'hvh' && hvh.strafe) {
+    // Auto strafe: turns velocity toward the movement keys (or view) and adds speed
+    const tx = f || r ? wx : fx, tz = f || r ? wz : fz, sp = Math.hypot(vx, vz);
+    const nx = vx + tx * hvh.strength * 8 * dt, nz = vz + tz * hvh.strength * 8 * dt, n = Math.hypot(nx, nz) || 1;
+    const next = Math.min(C.MAXSPEED, Math.max(sp, 6) + hvh.strength * 0.6 * dt);
+    vx = nx / n * next; vz = nz / n * next;
+  } else if (f || r) {
+    accelerate(wx, wz, 1.3, 90, dt);
+    if (!r) {
+      const sp = Math.hypot(vx, vz), nx = vx + wx * 14 * dt, nz = vz + wz * 14 * dt, n = Math.hypot(nx, nz);
+      const keep = Math.max(sp, Math.min(top, n));
+      if (n) { vx = nx / n * Math.min(n, keep); vz = nz / n * Math.min(n, keep); }
+    }
+  }
+  const sp = Math.hypot(vx, vz), cap = scoped && ground ? C.SCOPED : C.MAXSPEED;
+  if (sp > cap) { vx *= cap / sp; vz *= cap / sp; }
+  const clamp = v => Math.max(-C.MAP, Math.min(C.MAP, v));
+  for (const [k, v] of [['x', vx], ['z', vz]]) {
+    const old = me[k]; me[k] = clamp(old + v * dt);
+    const w = hit(me.x, me.y, me.z);
+    if (!w) continue;
+    const top = bounds(w)[1][1];
+    if (top - me.y <= 0.65 && !hit(me.x, top, me.z)) me.y = top;
+    else { me[k] = old; if (k === 'x') vx = 0; else vz = 0; }
+  }
+  me.vy -= C.GRAVITY * dt;
+  const y = Math.max(0, me.y + me.vy * dt), w = hit(me.x, y, me.z);
+  if (w) { if (me.vy < 0) me.y = bounds(w)[1][1]; me.vy = 0; }
+  else { me.y = y; if (y === 0 && me.vy < 0) { if (me.vy < -3) dip = 0.05; me.vy = 0; } }
+}
+function hit(x, y, z) {
+  return walls.find(w => { const [a, b] = bounds(w); return x + 0.35 > a[0] && x - 0.35 < b[0] && y + 1.8 > a[1] && y < b[1] - 0.001 && z + 0.35 > a[2] && z - 0.35 < b[2]; });
+}
+
+// HvH only: pick a target, steer the real aim (or a hidden one when silent), then optionally fire
+function aimbot(dt) {
+  target = null;
+  if (mode !== 'hvh' || !hvh.aimbot || me.dead) return;
+  const cur = realAim(), eye = [me.x, me.y + C.EYE, me.z];
+  let best = Infinity, pick;
+  for (const o of others.values()) {
+    if (!o.root.visible) continue;
+    const head = hvh.hitbox === 'head';
+    const p = o.root.position, x = p.x - eye[0], y = p.y + (head ? 1.7 : 1.1) - eye[1], z = p.z - eye[2];
+    const dist = Math.hypot(x, y, z), yaw = Math.atan2(-x, -z), pitch = Math.asin(y / dist);
+    const dy = Math.atan2(Math.sin(yaw - cur.yaw), Math.cos(yaw - cur.yaw)), dp = pitch - cur.pitch;
+    const angle = Math.hypot(dy * Math.cos(pitch), dp) * 180 / Math.PI;
+    const t = trace(walls, eye, [x / dist, y / dist, z / dist], dist);
+    const dmg = (weapon === 3 ? C.KNIFE.dmg : head ? C.AWP.head : C.AWP.body) * t.mult;
+    if (angle > hvh.fov / 2 || dmg < hvh.mindmg || (!hvh.autowall && t.marks.length) || (weapon === 3 && dist > C.KNIFE.range)) continue;
+    const rank = hvh.select === 'distance' ? dist : hvh.select === 'health' ? o.hp : angle;
+    if (rank < best) { best = rank; pick = { yaw, pitch, dy, dp }; }
+  }
+  if (!pick) return;
+  target = pick;
+  let left = 0;
+  if (!hvh.silent) {
+    const a = hvh.smooth <= 1 ? 1 : 1 - Math.pow(1 - 1 / hvh.smooth, dt * 60);
+    cur.yaw += pick.dy * a; cur.pitch += pick.dp * a;
+    left = Math.hypot(pick.dy, pick.dp) * (1 - a);
+  }
+  if (!hvh.autofire || !locked()) return;
+  if (hvh.autoscope && weapon === 1 && !reloadEnd) scoped = true;
+  if (left < 0.006) attack();
+}
+
+// Purely visual: the camera is never kicked, so the AWP has no recoil
+function viewmodel(now, dt) {
+  const swap = Math.min(1, (now - drawAt) / C.DRAW);
+  const shown = swap < 0.4 ? prevWeapon : weapon;
+  const lower = swap < 0.4 ? swap / 0.4 : 1 - (swap - 0.4) / 0.6;
+  awp.root.visible = !me.dead && shown === 1 && !scoped;
+  knife.root.visible = !me.dead && shown === 3;
+  const ease = Math.min(1, dt * 12), sp = Math.hypot(vx, vz);
+  swayX += (0 - swayX) * ease; swayY += (0 - swayY) * ease; dip *= 1 - ease;
+  const bobbing = me.vy === 0 ? Math.min(1, sp / C.SPEED) : 0;
+  const bx = Math.sin(now * 0.011) * 0.012 * bobbing, by = -Math.abs(Math.cos(now * 0.011)) * 0.012 * bobbing;
+  const t = (now - shotAt) / C.AWP.cycle;
+  const kick = t < 0.35 ? Math.sin(Math.min(1, t / 0.35) * Math.PI) * (1 - t) : 0;
+  const cyc = t > 0.2 && t < 0.9 ? (t - 0.2) / 0.7 : 0;
+  const grab = Math.min(1, Math.sin(cyc * Math.PI) * 2.5), pull = Math.sin(Math.max(0, Math.min(1, (cyc - 0.2) / 0.6)) * Math.PI);
+  const rp = reloadEnd ? Math.max(0, Math.min(1, 1 - (reloadEnd - now) / C.AWP.reload)) : 0;
+  const rl = Math.sin(rp * Math.PI), out = Math.sin(Math.max(0, Math.min(1, (rp - 0.15) / 0.7)) * Math.PI);
+  const y = -lower * 0.45 - dip + by + swayY, x = bx + swayX;
+  awp.root.position.set(0.2 + x, -0.25 + y - rl * 0.05, -0.66 + kick * 0.09);
+  awp.root.rotation.set(kick * 0.09 - lower * 0.6 + rl * 0.25 + swayY, 0.1 + swayX, cyc ? grab * 0.18 : rl * 0.5);
+  awp.animate(grab, pull, out);
+  const s = Math.min(1, (now - swing) / 350), arc = Math.sin(s * Math.PI);
+  knife.root.position.set(0.24 + x - arc * 0.3, -0.2 + y, -0.45 - arc * 0.25);
+  knife.root.rotation.set(0.2 - arc * 0.7 - lower * 0.6, 0.3 + arc, -arc * 0.9);
+  flash.intensity = now - shotAt < 60 ? 8 : 0;
+  awp.flash.visible = now - shotAt < 60;
+}
+
+let last = performance.now();
+renderer.setAnimationLoop(() => {
+  if (document.getElementById('intro')) return; // nothing to draw behind the intro
+  const now = performance.now(), dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  if (name && !me.dead) {
+    for (acc += dt; acc >= 1 / 120; acc -= 1 / 120) move(1 / 120);
+    if (now - lastSend > 33) { sendMove(); lastSend = now; }
+  }
+  if (reloadEnd && now > reloadEnd + 1000) reloadEnd = 0;
+  camera.position.set(me.x, me.y + C.EYE, me.z);
+  camera.rotation.set(reverse() ? -Math.PI / 2 : me.pitch, me.yaw, 0);
+  const fov = scoped ? 20 : mode === 'hvh' ? hvh.viewfov : 75;
+  if (camera.fov !== fov) { camera.fov = fov; camera.updateProjectionMatrix(); }
+  updateOthers(dt); aimbot(dt); viewmodel(now, dt);
+  if (!name) { camera.position.set(Math.sin(now * 0.00006) * 45, 9, Math.cos(now * 0.00006) * 45); camera.lookAt(0, 4, 0); awp.root.visible = false; }
+  world.follow(camera.position);
+  const third = mode === 'hvh' && hvh.third && !scoped && !me.dead;
+  if (third) {
+    // Straight back along the view line, so the crosshair stays exactly on the bullet path
+    const d = camera.getWorldDirection(new THREE.Vector3()).negate();
+    let back = hvh.thirddist;
+    for (const w of walls) { const h = slab(camera.position.toArray(), d.toArray(), ...bounds(w)); if (h) back = Math.min(back, Math.max(0, h[0] - 0.2)); }
+    if (d.y < 0) back = Math.min(back, (camera.position.y - 0.2) / -d.y);
+    camera.position.addScaledVector(d, back);
+    awp.root.visible = knife.root.visible = false;
+  }
+  cheats.update(me, third, visual(), weapon, scoped);
+  $('scope').hidden = !scoped; $('cross').hidden = scoped || me.dead;
+  $('hpn').textContent = me.hp; $('hpb').style.width = me.hp + '%';
+  $('speed').textContent = `${Math.hypot(vx, vz).toFixed(1)} m/s`;
+  $('s1').className = weapon === 1 ? 'on' : ''; $('s3').className = weapon === 3 ? 'on' : '';
+  $('hud').hidden = !name;
+  $('ammo').textContent = weapon === 3 ? '—' : reloadEnd ? 'Reloading' : `${me.mag} / ${me.res}`;
+  renderer.render(scene, camera);
+});

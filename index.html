@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="/logo.png"><title>BunnyArena</title>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:ital,wght@0,500;0,700;1,700&display=swap" rel="stylesheet">
+<style>
+*{margin:0;padding:0;box-sizing:border-box}body{overflow:hidden;font:500 15px 'Chakra Petch',system-ui,sans-serif;color:#eef3fa;user-select:none}
+canvas{display:block}div{position:fixed}[hidden]{display:none!important}
+.panel,#feed p{background:#0c0614cc;border:1px solid #ffffff1f;backdrop-filter:blur(8px)}
+#menu{inset:0;display:flex;flex-direction:column;justify-content:center;padding-left:8vw;gap:16px;background:linear-gradient(100deg,#0a101cf5 0 30%,#0a101c99 48%,#0a101c00 75%)}
+h1{font:italic 700 clamp(48px,min(10vw,15vh),132px)/.9 'Chakra Petch',system-ui;letter-spacing:-3px;text-shadow:6px 6px 0 #9d00ff}
+#menu p{color:#9fb0c8;max-width:380px}
+input,button{font:700 19px 'Chakra Petch',system-ui;padding:15px 18px;width:340px;border:1px solid #ffffff33;background:#ffffff12;color:#fff}
+button{font-style:italic;font-size:24px;background:#9d00ff;color:#10192a;border:0;cursor:pointer;clip-path:polygon(0 0,100% 0,93% 100%,0 100%);text-align:left}button:hover{background:#b43cff}
+input:focus-visible,button:focus-visible{outline:3px solid #b44cff}
+dl{display:grid;grid-template-columns:auto 1fr;gap:4px 18px;color:#9fb0c8}dt{color:#b44cff;font-weight:700}
+#cross{left:50%;top:50%;width:20px;height:20px;transform:translate(-50%,-50%);background:linear-gradient(90deg,#fff 7px,#0000 7px 13px,#fff 13px) center/100% 2px no-repeat,linear-gradient(#fff 7px,#0000 7px 13px,#fff 13px) center/2px 100% no-repeat;filter:drop-shadow(0 0 1px #000)}
+#scope{inset:0;background:radial-gradient(circle,#0000 0 40vmin,#000a 40.5vmin,#05070a 42vmin)}
+#scope::before,#scope::after{content:"";position:absolute;background:#000}#scope::before{left:0;right:0;top:calc(50% - .5px);height:1px}#scope::after{top:0;bottom:0;left:calc(50% - .5px);width:1px}
+#vitals{left:24px;bottom:22px;padding:10px 20px;width:250px;border-left:4px solid #b44cff}#hpn{font-size:46px;font-weight:700}
+#bar{position:static;height:7px;background:#ffffff1c}#hpb{position:static;height:100%;background:#b44cff;transition:width .15s}
+#arms{right:24px;bottom:22px;padding:10px 20px;min-width:230px;text-align:right;border-right:4px solid #9d00ff}#ammo{position:static;font-size:42px;font-weight:700}
+span{margin-left:14px;color:#8595ad}span.on{color:#9d00ff;font-weight:700}
+#speed{left:0;right:0;bottom:24px;text-align:center;color:#c8d4e6;text-shadow:0 1px 3px #000}
+#board{left:18px;top:18px;padding:10px 12px}td{padding:2px 9px}tr:first-child{color:#b44cff;font-size:12px}
+#feed{right:18px;top:18px;text-align:right}#feed p{padding:6px 14px;margin-bottom:5px;border-right:3px solid #9d00ff;white-space:pre}
+#msg{left:0;right:0;top:30%;text-align:center;font:italic 700 34px 'Chakra Petch',system-ui;text-shadow:0 2px 8px #000}#mark{left:50%;top:50%;transform:translate(-50%,-50%);font-size:36px}
+#menu{overflow:auto;justify-content:safe center;padding-block:20px}#menu>*{flex-shrink:0}#menu div{position:static}
+#auth,#pause{display:flex;flex-direction:column;gap:10px}button.alt{background:#ffffff18;color:#fff;font-size:18px}#err{color:#ff8a6a}
+.cards{display:flex;justify-content:center;flex-wrap:wrap;gap:14px;margin-top:10px}.card{width:270px;padding:18px;background:#0c0614e6;border-top:4px solid #9d00ff;display:flex;flex-direction:column;gap:12px}.card button{width:100%}.card p{min-height:44px}
+#cheats{display:grid;grid-template-columns:1fr 1fr;gap:6px 20px;max-width:640px;background:#0c0614e6;padding:14px}label{display:flex;justify-content:space-between;gap:8px}label input,select{width:170px;padding:2px}
+#menu{align-items:center;text-align:center;padding:20px;background:radial-gradient(ellipse at 50% 0,#9d00ff55,#0000 60%),linear-gradient(#000000e6,#05010acc 55%,#14022488)}
+h1{text-shadow:none}h1 img{width:min(620px,84vw,62vh);display:block}#menu p{color:#c9bbd9;max-width:none}dl{text-align:left}
+input{border-color:#9d00ff88;background:#000a}button{color:#fff;text-align:center;box-shadow:inset 0 -3px #0006;transition:filter .15s}button:hover{filter:brightness(1.25)}
+#cheats{text-align:left}.card{border:1px solid #9d00ff66;border-top:4px solid #9d00ff;box-shadow:0 0 30px #9d00ff33;transition:transform .2s,box-shadow .2s}.card:hover{transform:translateY(-6px);box-shadow:0 0 45px #9d00ff88}.card h2{font-style:italic;text-transform:uppercase}
+#mini{position:fixed;left:50%;top:10px;width:150px;transform:translateX(-50%);opacity:.8}
+#mute,#sound{position:fixed;z-index:30;width:auto;font-size:14px;padding:8px 14px;background:#0c0614;border:1px solid #9d00ff;clip-path:none;right:16px;bottom:16px}#sound{right:auto;left:16px}#menu[hidden]~#mute{display:none}
+#intro{position:fixed;inset:0;z-index:20;background:#000;display:grid;place-items:center;overflow:hidden;cursor:pointer;transition:opacity .7s,transform .7s}#intro.out{opacity:0;transform:scale(1.15);pointer-events:none}
+#intro canvas{position:absolute;inset:0;width:100%;height:100%}#intro div{position:absolute}
+#intro .glow{width:120vmax;height:120vmax;background:radial-gradient(circle,#9d00ff66,#9d00ff14 30%,#0000 55%);animation:glow 3s both}
+#intro .cam{position:relative!important;width:min(1000px,86vw);aspect-ratio:1540/510;animation:cam 5s ease-out both}
+#intro img{display:block;width:100%}
+#intro .word{inset:0;animation:slam .7s .9s cubic-bezier(.2,.9,.2,1) both}.word img{clip-path:inset(64.1% 0 0 0)}
+#intro .ears{left:0;right:0;top:0;height:64.1%;overflow:hidden}.ears img{animation:rise .9s 1.8s cubic-bezier(.2,1.4,.35,1) both}
+#intro .ring{left:50%;top:65%;width:20vmin;height:20vmin;margin:-10vmin;border:3px solid #b44cff;border-radius:50%;box-shadow:0 0 40px #9d00ff,inset 0 0 40px #9d00ff;animation:ring 1s 2.4s ease-out both}
+#intro .beam{left:0;right:0;top:65%;height:3px;background:linear-gradient(90deg,#0000,#fff,#9d00ff,#0000);box-shadow:0 0 30px 6px #9d00ff;animation:beam .8s .85s ease-out both}
+#intro small{position:absolute;bottom:24px;color:#8a7a9c}
+@keyframes glow{from{opacity:0;transform:scale(.4)}}@keyframes cam{from{transform:scale(.92) translateY(14px)}to{transform:scale(1.06)}}
+@keyframes slam{from{opacity:0;transform:scale(1.7);filter:blur(18px) brightness(3)}60%{opacity:1;filter:drop-shadow(0 0 30px #9d00ff)}}
+@keyframes rise{from{transform:translateY(66%)}}@keyframes ring{0%{opacity:0;transform:scale(.2)}20%{opacity:1}100%{opacity:0;transform:scale(9,3)}}
+@keyframes beam{from{opacity:1;transform:scaleX(0)}60%{opacity:1}to{opacity:0;transform:scaleX(1.3)}}
+</style></head><body>
+<div id="intro"><canvas></canvas><div class="glow"></div><div class="cam"><div class="ears"><img src="/logo.png" alt=""></div><div class="word"><img src="/logo.png" alt="BunnyArena"></div></div><div class="beam"></div><div class="ring"></div><small>Press any key or click to skip</small></div>
+<button id="sound" hidden>Replay with sound</button>
+<div id="scope" hidden></div><div id="cross"></div><div id="mark"></div><div id="msg"></div><div id="feed"></div>
+<div id="hud" hidden><img id="mini" src="/logo.png" alt="BunnyArena"><div id="vitals" class="panel"><b id="hpn"></b> health<div id="bar"><div id="hpb"></div></div></div>
+<div id="arms" class="panel"><div id="ammo"></div><span id="s1">1 AWP</span><span id="s3">3 Bayonet</span></div>
+<div id="speed"></div><div id="board" class="panel"></div></div>
+<div id="menu"><h1><img src="/logo.png" alt="BunnyArena"></h1><p id="loading">Loading BunnyArena</p>
+<form id="auth" hidden><input id="user" placeholder="Username" autocomplete="username" required><input id="pass" type="password" placeholder="Password" autocomplete="current-password" required>
+<button value="login">Log in</button><button value="register" class="alt">Create account</button><p id="err" role="alert"></p></form>
+<div id="modes" hidden><p>Signed in as <b id="who"></b></p><div class="cards">
+<div class="card"><h2>Free for all</h2><p>Everyone for themselves on the open arena.</p><button data-mode="ffa">Play FFA</button></div>
+<div class="card"><h2>Hacker vs Hacker</h2><p>Aimbot, anti-aim and wallbangs on the Sandstone map.</p><button data-mode="hvh">Play HvH</button></div>
+<div class="card"><h2>Teams</h2><p>Blue against Red. No friendly fire.</p><button data-mode="teams">Play Teams</button></div></div></div>
+<div id="pause" hidden><button id="resume">Resume</button><button id="change" class="alt">Change mode</button>
+</div>
+<button id="logout" class="alt" hidden>Log out</button></div>
+<button id="mute"></button>
+<script type="module" src="/src/intro.js"></script>
+<script type="module" src="/src/main.js"></script>
+</body></html>
