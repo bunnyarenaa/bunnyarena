@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": "24.x"
   },
   "scripts": {
     "start": "node server/index.js",
@@ -11,7 +11,6 @@
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
-    "better-sqlite3": "^11.10.0",
     "pg": "^8.23.1",
     "socket.io": "^4.8.1",
     "socket.io-client": "^4.8.1",
