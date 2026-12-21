@@ -6,11 +6,13 @@
     "node": ">=20"
   },
   "scripts": {
-    "start": "node server/index.js"
+    "start": "node server/index.js",
+    "build": "vite build"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
     "better-sqlite3": "^11.10.0",
+    "pg": "^8.23.1",
     "socket.io": "^4.8.1",
     "socket.io-client": "^4.8.1",
     "three": "^0.170.0",
