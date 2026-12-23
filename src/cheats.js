@@ -9,7 +9,7 @@ const tabs = {
     ['spin', 'Spin speed', 2, 30], ['jitter', 'Jitter angle', 5, 90], ['fakeYaw', 'Fake yaw', -180, 180], ['fakePitch', 'Fake pitch', -89, 89]],
   Visuals: [['esp', 'ESP'], ['box', 'Boxes'], ['names', 'Names'], ['health', 'Health bars'], ['distance', 'Distance'], ['lines', 'Snaplines'], ['chams', 'Chams'],
     ['third', 'Third person (V)'], ['thirddist', 'Camera distance', 2, 8], ['viewfov', 'View FOV', 60, 120]],
-  Misc: [['strafe', 'Auto strafe'], ['strength', 'Strafe strength', 1, 10], ['watermark', 'Watermark'], ['hitlog', 'Hit log']],
+  Misc: [['strafe', 'Auto strafe (instant)'], ['groundstrafe', 'Instant ground strafe'], ['strength', 'Strafe strength', 1, 10], ['watermark', 'Watermark'], ['hitlog', 'Hit log']],
 };
 const el = (tag, parent, props) => { const e = Object.assign(document.createElement(tag), props); parent.append(e); return e; };
 const save = () => { try { localStorage.setItem('hvh', JSON.stringify(hvh)); } catch {} };
@@ -63,7 +63,7 @@ body.rage #menu,body.rage #mute{display:none}#esp{position:fixed;inset:0;pointer
         const seen = new Map();
         self.root.traverse(o => { if (o.isMesh) { if (!seen.has(o.material)) seen.set(o.material, Object.assign(o.material.clone(), { transparent: true, opacity: 0.35, depthWrite: false })); o.material = seen.get(o.material); } });
       }
-      self.root.visible = third;
+      self.root.visible = third; self.root.scale.y = me.c ? 0.72 : 1;
       self.root.position.set(me.x, me.y, me.z); self.root.rotation.y = visual.yaw; self.upper.rotation.x = visual.pitch * 0.8;
       self.gun.visible = weapon === 1; self.knife.visible = weapon === 3;
 
@@ -79,7 +79,7 @@ body.rage #menu,body.rage #mute{display:none}#esp{position:fixed;inset:0;pointer
           m.material = hvh.chams ? cham : m.userData.orig;
         });
         if (!hvh.esp || !o.root.visible) continue;
-        const p = o.root.position, feet = project(p, 0), head = project(p, 2);
+        const p = o.root.position, feet = project(p, 0), head = project(p, 2 * o.root.scale.y);
         if (!feet || !head) continue;
         const h = feet[1] - head[1], w = h * 0.45, x = head[0] - w / 2, y = head[1];
         g.strokeStyle = '#b44cff'; g.fillStyle = '#fff';

@@ -34,7 +34,7 @@ try { seen = sessionStorage.getItem('intro') === '1'; } catch {}
 if (seen) { intro.remove(); music(true); }
 else {
   particles();
-  timer = setTimeout(finish, 4800);
+  timer = setTimeout(finish, 6000);
   // Browsers block sound until the first interaction, so offer a replay with it
   setTimeout(() => {
     if (ctx.state === 'running') sounds(); else if (!done) replay.hidden = false;
@@ -42,7 +42,7 @@ else {
   replay.onclick = async () => {
     await ctx.resume(); replay.hidden = true; clearTimeout(timer);
     for (const a of intro.getAnimations({ subtree: true })) { a.currentTime = 0; a.play(); }
-    sounds(); timer = setTimeout(finish, 4800);
+    sounds(); timer = setTimeout(finish, 6000);
   };
   intro.addEventListener('click', finish);
   addEventListener('keydown', e => { if (!done && !e.target.closest?.('button')) { e.preventDefault(); finish(); } }, true);

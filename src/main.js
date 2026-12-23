@@ -23,7 +23,7 @@ const awp = makeViewAWP(), knife = makeViewKnife(); camera.add(awp.root, knife.r
 const flash = new THREE.PointLight(0xffb040, 0, 12); flash.position.set(0.2, -0.1, -1.6); camera.add(flash);
 let vx = 0, vz = 0, acc = 0, swayX = 0, swayY = 0, dip = 0, prevWeapon = 1;
 const socket = io({ autoConnect: false }), keys = {}, others = new Map(), snaps = [];
-const me = { x: 0, y: 0, z: 0, vy: 0, yaw: 0, pitch: 0, hp: 100, mag: 5, res: 30, dead: false };
+const me = { x: 0, y: 0, z: 0, vy: 0, yaw: 0, pitch: 0, hp: 100, mag: 10, res: 30, dead: false };
 let mode = '', walls = [], team = null, target = null, fakeAim = { yaw: 0, pitch: 0 }, name = '', weapon = 1, scoped = false, next = 0, reloadEnd = 0, swing = -1e9, shotAt = -1e9, drawAt = 0, offset = null, shownT = 0, lastSend = 0, walk = 0, audio;
 const locked = () => document.pointerLockElement === renderer.domElement;
 
@@ -35,9 +35,25 @@ function sound(freq, dur, vol) {
   o.connect(g).connect(master); o.start(t); o.stop(t + dur);
 }
 
+// Custom AWP shot sound: put awp.mp3, awp.ogg or awp.wav in public/sounds. Falls back to the built-in synth.
+let shotBuf;
+async function loadShot() {
+  for (const ext of ['mp3', 'ogg', 'wav']) {
+    try {
+      const r = await fetch(`/sounds/awp.${ext}`);
+      if (!r.ok || r.headers.get('content-type')?.includes('text/html')) continue;
+      shotBuf = await ctx.decodeAudioData(await r.arrayBuffer()); return;
+    } catch {}
+  }
+}
+function shotSound(near, far) {
+  if (!shotBuf) return sound(near ? 220 : 180, 0.5, near ? 0.3 : far);
+  const s = ctx.createBufferSource(), g = ctx.createGain();
+  g.gain.value = near ? 0.9 : Math.min(0.6, far * 3); s.buffer = shotBuf; s.connect(g).connect(master); s.start();
+}
 const lock = () => renderer.domElement.requestPointerLock()?.catch?.(() => {});
 initMenu((user, m) => {
-  audio = ctx; ctx.resume(); music(false);
+  audio = ctx; ctx.resume(); music(false); loadShot();
   name = user; mode = m;
   if (m === 'hvh') { walls = HVH; buildHvh(THREE, scene); }
   socket.connect(); lock();
@@ -94,23 +110,25 @@ function visual() {
   if (a === 'reverse') return { yaw: me.yaw, pitch: 0 };
   return { yaw: me.yaw, pitch: me.pitch };
 }
-const sendMove = () => socket.emit('move', { x: me.x, y: me.y, z: me.z, ...visual() });
+const sendMove = () => socket.emit('move', { x: me.x, y: me.y, z: me.z, c: me.c, ...visual() });
 function attack() {
   const now = performance.now();
   if (now < next || reloadEnd) return;
-  if (weapon === 1 && me.mag < 1) return reload();
+  if (weapon === 1 && me.mag < 1 && !me.rapid) return reload();
   sendMove();
   const a = (mode === 'hvh' && hvh.silent && target) || realAim();
   socket.emit('fire', { yaw: a.yaw, pitch: a.pitch, t: shownT });
-  if (weapon === 1) { me.mag--; next = now + C.AWP.cycle; shotAt = now; sound(220, 0.5, 0.3); }
+  if (weapon === 1) { if (!me.rapid) me.mag--; next = now + (me.rapid ? C.RAPID : C.AWP.cycle); shotAt = now; shotSound(true); }
   else { next = now + C.KNIFE.cycle; swing = now; sound(600, 0.15, 0.08); }
 }
 
 socket.on('connect', () => { if (name) socket.emit('join', mode); });
+socket.on('announce', t => { const a = document.getElementById('announce'); a.textContent = t; a.hidden = false; clearTimeout(a.t); a.t = setTimeout(() => { a.hidden = true; }, 6000); });
+socket.on('kicked', () => { $('msg').textContent = 'You were removed by an admin'; setTimeout(() => location.reload(), 2500); });
 socket.on('connect_error', () => location.reload());
 socket.on('disconnect', () => { snaps.length = 0; offset = null; $('msg').textContent = 'Connection lost. Reconnecting…'; });
 socket.on('spawn', s => {
-  vx = vz = acc = 0; prevWeapon = 1;
+  vx = vz = acc = 0; prevWeapon = 1; me.c = false;
   fakeAim = { yaw: s.yaw + Math.PI, pitch: 0 };
   Object.assign(me, { x: s.x, y: 0, z: s.z, vy: 0, yaw: s.yaw, pitch: 0, dead: false });
   weapon = 1; scoped = false; reloadEnd = 0; next = 0; $('msg').textContent = '';
@@ -156,7 +174,7 @@ socket.on('shot', s => {
     const o = others.get(s.id);
     if (!o) return;
     from = o.root.position.clone().setY(o.root.position.y + 1.4);
-    if (s.w === 1) sound(180, 0.4, Math.min(0.2, 4 / from.distanceTo(camera.position)));
+    if (s.w === 1) shotSound(false, Math.min(0.2, 4 / from.distanceTo(camera.position)));
   }
   if (s.w !== 1) return;
   world.impact(s.end); s.marks.forEach(m => world.impact(m));
@@ -177,6 +195,7 @@ function updateOthers(dt) {
     const q = b.map.get(id), p = a.map.get(id) || q;
     o.root.visible = !!q && !q[7];
     o.hp = q?.[8];
+    o.root.scale.y = q?.[9] ? C.CROUCH : 1;
     if (!o.root.visible) continue;
     const l = n => p[n] + (q[n] - p[n]) * f;
     const air = q[2] > 0.05;
@@ -200,19 +219,25 @@ function move(dt) {
   const f = !!keys.KeyW - !!keys.KeyS, r = !!keys.KeyD - !!keys.KeyA;
   const [fx, , fz] = aim(me.yaw, 0), len = Math.hypot(f, r) || 1;
   const wx = (fx * f - fz * r) / len, wz = (fz * f + fx * r) / len;
-  const top = scoped ? C.SCOPED : C.SPEED;
+  me.c = !!keys.KeyC || (!!me.c && !!hit(me.x, me.y, me.z, 1.8));
+  const top = scoped ? C.SCOPED : me.c ? C.CROUCH_SPEED : C.SPEED;
   let ground = me.vy <= 0 && (me.y === 0 || !!hit(me.x, me.y - 0.02, me.z));
   if (ground && keys.Space) { me.vy = C.JUMP; ground = false; }
-  if (ground) {
+  if (ground && mode === 'hvh' && hvh.strafe && hvh.groundstrafe) {
+    vx = wx * top; vz = wz * top;   // instant start and stop on the ground, for fast peeks
+  } else if (ground) {
     const sp = Math.hypot(vx, vz), k = sp ? Math.max(0, sp - Math.max(sp, 3) * 9 * dt) / sp : 0;
     vx *= k; vz *= k;
     if (f || r) accelerate(wx, wz, top, 140, dt);
   } else if (mode === 'hvh' && hvh.strafe) {
-    // Auto strafe: turns velocity toward the movement keys (or view) and adds speed
-    const tx = f || r ? wx : fx, tz = f || r ? wz : fz, sp = Math.hypot(vx, vz);
-    const nx = vx + tx * hvh.strength * 8 * dt, nz = vz + tz * hvh.strength * 8 * dt, n = Math.hypot(nx, nz) || 1;
-    const next = Math.min(C.MAXSPEED, Math.max(sp, 6) + hvh.strength * 0.6 * dt);
-    vx = nx / n * next; vz = nz / n * next;
+    // Real auto strafe, no smoothing: every tick the wish direction is set to the angle that adds the most speed
+    const tx = f || r ? wx : fx, tz = f || r ? wz : fz, sp = Math.hypot(vx, vz), air = hvh.strength * 18;
+    if (sp < 0.5) accelerate(tx, tz, 1.3, air, dt);
+    else {
+      const th = Math.acos(Math.max(0, Math.min(1, (1.3 - air * dt) / sp))) * ((vx * tz - vz * tx) >= 0 ? 1 : -1);
+      const dx = vx / sp, dz = vz / sp;
+      accelerate(dx * Math.cos(th) - dz * Math.sin(th), dx * Math.sin(th) + dz * Math.cos(th), 1.3, air, dt);
+    }
   } else if (f || r) {
     accelerate(wx, wz, 1.3, 90, dt);
     if (!r) {
@@ -237,20 +262,20 @@ function move(dt) {
   if (w) { if (me.vy < 0) me.y = bounds(w)[1][1]; me.vy = 0; }
   else { me.y = y; if (y === 0 && me.vy < 0) { if (me.vy < -3) dip = 0.05; me.vy = 0; } }
 }
-function hit(x, y, z) {
-  return walls.find(w => { const [a, b] = bounds(w); return x + 0.35 > a[0] && x - 0.35 < b[0] && y + 1.8 > a[1] && y < b[1] - 0.001 && z + 0.35 > a[2] && z - 0.35 < b[2]; });
+function hit(x, y, z, height = me.c ? 1.3 : 1.8) {
+  return walls.find(w => { const [a, b] = bounds(w); return x + 0.35 > a[0] && x - 0.35 < b[0] && y + height > a[1] && y < b[1] - 0.001 && z + 0.35 > a[2] && z - 0.35 < b[2]; });
 }
 
 // HvH only: pick a target, steer the real aim (or a hidden one when silent), then optionally fire
 function aimbot(dt) {
   target = null;
   if (mode !== 'hvh' || !hvh.aimbot || me.dead) return;
-  const cur = realAim(), eye = [me.x, me.y + C.EYE, me.z];
+  const cur = realAim(), eye = [me.x, me.y + C.EYE * (me.c ? C.CROUCH : 1), me.z];
   let best = Infinity, pick;
   for (const o of others.values()) {
     if (!o.root.visible) continue;
     const head = hvh.hitbox === 'head';
-    const p = o.root.position, x = p.x - eye[0], y = p.y + (head ? 1.7 : 1.1) - eye[1], z = p.z - eye[2];
+    const p = o.root.position, x = p.x - eye[0], y = p.y + (head ? 1.7 : 1.1) * o.root.scale.y - eye[1], z = p.z - eye[2];
     const dist = Math.hypot(x, y, z), yaw = Math.atan2(-x, -z), pitch = Math.asin(y / dist);
     const dy = Math.atan2(Math.sin(yaw - cur.yaw), Math.cos(yaw - cur.yaw)), dp = pitch - cur.pitch;
     const angle = Math.hypot(dy * Math.cos(pitch), dp) * 180 / Math.PI;
@@ -311,7 +336,7 @@ renderer.setAnimationLoop(() => {
     if (now - lastSend > 33) { sendMove(); lastSend = now; }
   }
   if (reloadEnd && now > reloadEnd + 1000) reloadEnd = 0;
-  camera.position.set(me.x, me.y + C.EYE, me.z);
+  camera.position.set(me.x, me.y + C.EYE * (me.c ? C.CROUCH : 1), me.z);
   camera.rotation.set(reverse() ? -Math.PI / 2 : me.pitch, me.yaw, 0);
   const fov = scoped ? 20 : mode === 'hvh' ? hvh.viewfov : 75;
   if (camera.fov !== fov) { camera.fov = fov; camera.updateProjectionMatrix(); }
